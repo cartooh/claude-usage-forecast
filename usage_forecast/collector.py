@@ -286,7 +286,7 @@ def chart_rows(log_rows, now, days=14.0, min_elapsed_h=12.0):
                     model if model is not None else "", per_tok, per_cost, "", ""])
     if out and out[-1][1] != "":
         last = out[-1]
-        last[9] = "%s%% (%s)" % (_pct(last[1]), last[0])
+        last[9] = "%s%% (%s)" % (_pct(last[1]), last[0][5:16])
         last[10] = "目安 %s%%" % _pct(last[2])
     return out
 

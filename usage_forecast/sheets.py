@@ -36,7 +36,7 @@ CHART_HEADER = [
     "上限(%)", "Fable週使用量(%)", "1%あたりトークン(M・キャッシュ読込除く)", "1%あたりAPI換算($)",
     "ラベル・週使用量", "ラベル・ペース",
 ]
-CHART_LABELS = {1: (9, "BELOW"), 2: (10, "ABOVE")}  # series column -> (label column, placement)
+CHART_LABELS = {1: (9, "LEFT"), 2: (10, "LEFT")}  # series column -> (label column, placement)
 # earlier layouts that are extended in place (their rows are kept)
 LEGACY_HEADER_LENS = (13, 15)
 # column index -> number format pattern for a freshly created log sheet
