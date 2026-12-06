@@ -201,7 +201,9 @@ def test_chart_rows_break_at_reset_and_hide_early_forecasts():
     ]
     out = collector.chart_rows(rows, now=RESET + 21 * H)
     assert [r[1] for r in out] == [98.0, "", "", 7.0, 15.0]
-    assert all(len(r) == 9 for r in out)
+    assert all(len(r) == 11 for r in out)
+    assert [r[9] for r in out] == ["", "", "", "", "15%% (%s)" % out[4][0]]  # only the newest point
+    assert out[4][10].startswith("目安 ")
     assert out[1][0] == out[2][0] == fmt_jst(RESET) and out[1][2] == 100 and out[2][2] == 0
     assert out[3][3] == "" and out[4][3] == 126.0  # forecast hidden before 12h
     assert out[0][2] == pytest.approx(166 / 168 * 100, abs=0.01)

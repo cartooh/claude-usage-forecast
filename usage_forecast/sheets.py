@@ -34,7 +34,9 @@ ALERT_READ_ROWS = 300  # newest rows read back for de-duplication
 CHART_HEADER = [
     "観測日時", "週使用量(%)", "ちょうど使い切るペース(%)", "予測・平均ペース法(%)", "予測・直近ペース法(%)",
     "上限(%)", "Fable週使用量(%)", "1%あたりトークン(M・キャッシュ読込除く)", "1%あたりAPI換算($)",
+    "ラベル・週使用量", "ラベル・ペース",
 ]
+CHART_LABELS = {1: (9, "BELOW"), 2: (10, "ABOVE")}  # series column -> (label column, placement)
 # earlier layouts that are extended in place (their rows are kept)
 LEGACY_HEADER_LENS = (13, 15)
 # column index -> number format pattern for a freshly created log sheet
@@ -232,16 +234,37 @@ class GSheetClient:
 
     # ---- chart data sheet -------------------------------------------------
     def write_chart_data(self, rows):
-        """Replace A2:I of the chart sheet. Returns False if the sheet does not exist."""
+        """Replace A2:K of the chart sheet. Returns False if the sheet does not exist."""
         try:
             ws = with_retry(self.sh.worksheet, self.cfg.chart_sheet)
         except self._gspread.exceptions.WorksheetNotFound:
             return False
-        with_retry(ws.batch_clear, ["A2:I"])
+        with_retry(ws.batch_clear, ["A2:K"])
         if rows:
-            with_retry(ws.update, range_name="A2:I%d" % (len(rows) + 1), values=rows,
+            with_retry(ws.update, range_name="A2:K%d" % (len(rows) + 1), values=rows,
                        value_input_option="USER_ENTERED")
         return True
+
+    def add_chart_labels(self):
+        """Show the newest usage and even-pace values on the existing usage chart. Returns True if changed."""
+        ws = with_retry(self.sh.worksheet, self.cfg.chart_sheet)
+        with_retry(ws.update, range_name="A1", values=[CHART_HEADER])
+        meta = with_retry(self.sh.fetch_sheet_metadata, {"fields": "sheets(properties.sheetId,charts)"})
+        charts = [c for s in meta.get("sheets", []) if s["properties"]["sheetId"] == ws.id
+                  for c in s.get("charts", [])]
+        reqs = []
+        for c in charts:
+            series = c["spec"].get("basicChart", {}).get("series", [])
+            cols = [x["series"]["sourceRange"]["sources"][0]["startColumnIndex"] for x in series]
+            if 1 not in cols or 2 not in cols or any("dataLabel" in x for x in series):
+                continue
+            for x, col in zip(series, cols):
+                if col in CHART_LABELS:
+                    x["dataLabel"] = _data_label(ws.id, *CHART_LABELS[col])
+            reqs.append({"updateChartSpec": {"chartId": c["chartId"], "spec": c["spec"]}})
+        if reqs:
+            with_retry(self.sh.batch_update, {"requests": reqs})
+        return bool(reqs)
 
     # ---- per-machine token totals ---------------------------------------
     def _machines_ws(self, create):
@@ -495,6 +518,8 @@ class GSheetClient:
                     x["type"] = "LINE"
                 if dashed:
                     x["lineStyle"] = {"type": "MEDIUM_DASHED", "width": 2}
+                if title.startswith("週間使用量") and col in CHART_LABELS:
+                    x["dataLabel"] = _data_label(sid, *CHART_LABELS[col])
                 ser.append(x)
             return {"addChart": {"chart": {
                 "spec": {"title": title, "basicChart": {
@@ -529,6 +554,14 @@ class GSheetClient:
         with_retry(self.sh.batch_update, {"requests": reqs})
         log.info("created sheet %s with charts", self.cfg.chart_sheet)
         return True
+
+
+def _data_label(sheet_id, col, placement):
+    """A data label that shows the text in `col` (blank cells show nothing)."""
+    return {"type": "CUSTOM", "placement": placement, "textFormat": {"bold": True},
+            "customLabelData": {"sourceRange": {"sources": [{
+                "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 5000,
+                "startColumnIndex": col, "endColumnIndex": col + 1}]}}}
 
 
 def _col(n):

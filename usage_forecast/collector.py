@@ -256,6 +256,7 @@ def chart_rows(log_rows, now, days=14.0, min_elapsed_h=12.0):
     - forecasts are left blank while the week is younger than `min_elapsed_h`
     - column G: per-model (Fable) weekly usage when it was logged
     - columns H, I: tokens (M, excl. cache reads) and API-equivalent $ per 1% of weekly usage
+    - columns J, K: data labels for the newest point of the usage and even-pace lines
     """
     pts = []
     for r in log_rows:
@@ -275,15 +276,23 @@ def chart_rows(log_rows, now, days=14.0, min_elapsed_h=12.0):
     for obs, resets, used, fa, fr, model, per_tok, per_cost in pts:
         if prev_resets is not None and not predict.same_week(prev_resets, resets):
             t = fmt_jst(prev_resets)
-            out.append([t, "", 100, "", "", 100, "", "", ""])
-            out.append([t, "", 0, "", "", 100, "", "", ""])
+            out.append([t, "", 100, "", "", 100, "", "", "", "", ""])
+            out.append([t, "", 0, "", "", 100, "", "", "", "", ""])
         prev_resets = resets
         elapsed = predict.elapsed_hours(obs, resets)
         pace_line = round(max(0.0, min(100.0, elapsed / predict.WEEK_HOURS * 100)), 2)
         show = elapsed >= min_elapsed_h
         out.append([fmt_jst(obs), used, pace_line, fa if show else "", fr if show else "", 100,
-                    model if model is not None else "", per_tok, per_cost])
+                    model if model is not None else "", per_tok, per_cost, "", ""])
+    if out and out[-1][1] != "":
+        last = out[-1]
+        last[9] = "%s%% (%s)" % (_pct(last[1]), last[0])
+        last[10] = "目安 %s%%" % _pct(last[2])
     return out
+
+
+def _pct(x):
+    return ("%.1f" % x).rstrip("0").rstrip(".")
 
 
 def history_from_log(rows):
