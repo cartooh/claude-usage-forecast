@@ -24,3 +24,20 @@ def test_summarize_window_and_model_filter():
             "c": tokens.Msg(6, "claude-opus-5-5", output=1)}
     t = tokens.summarize(msgs, 0, 10, PRICES, model_contains="fable")
     assert t.messages == 1 and t.cost == pytest.approx(50.0)
+
+
+def test_scan_collects_session_titles_preferring_the_users_name(tmp_path):
+    import json
+    d = tmp_path / "-home-u-work-proj"
+    d.mkdir()
+    usage = {"type": "assistant", "timestamp": "2026-11-11T11:00:00Z",
+             "message": {"id": "m1", "model": "claude-fable-5-2", "usage": {"input_tokens": 5}}}
+    lines = [{"type": "ai-title", "aiTitle": "自動の名前", "sessionId": "s1"},
+             {"type": "custom-title", "customTitle": "付けた名前", "sessionId": "s1"},
+             {"type": "ai-title", "aiTitle": "後の自動の名前", "sessionId": "s1"},
+             {"type": "ai-title", "aiTitle": "別", "sessionId": "s2"}, usage]
+    (d / "s1.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines))
+    titles = {}
+    msgs = tokens.scan(str(tmp_path), titles=titles)
+    assert titles == {"s1": "付けた名前", "s2": "別"}
+    assert list(msgs) == ["m1"] and msgs["m1"].session == "s1"

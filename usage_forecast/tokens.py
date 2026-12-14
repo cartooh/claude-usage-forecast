@@ -113,9 +113,31 @@ def transcript_paths(projects_dir, since_ts=None):
         yield base, path
 
 
-def scan(projects_dir="~/.claude/projects", since_ts=None):
-    """Return {message_id: Msg}. Files untouched since `since_ts` are skipped."""
+def _note_title(titles, custom, line, session):
+    """Record a session title line: a name the user set (/rename) wins over the generated one."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return
+    kind = d.get("type")
+    title = d.get("customTitle") if kind == "custom-title" else d.get("aiTitle") if kind == "ai-title" else None
+    if not isinstance(title, str) or not title.strip():
+        return
+    sid = str(d.get("sessionId") or session)
+    if kind == "custom-title":
+        custom.add(sid)
+    elif sid in custom:
+        return
+    titles[sid] = title.strip()
+
+
+def scan(projects_dir="~/.claude/projects", since_ts=None, titles=None):
+    """Return {message_id: Msg}. Files untouched since `since_ts` are skipped.
+
+    If `titles` is a dict, it is filled with {session id: session title} as a side result.
+    """
     msgs: Dict[str, Msg] = {}
+    custom = set()
     for base, path in transcript_paths(projects_dir, since_ts):
         project, session, agent = source_of(path, base)
         try:
@@ -124,6 +146,9 @@ def scan(projects_dir="~/.claude/projects", since_ts=None):
             continue
         with f:
             for line in f:
+                if titles is not None and ('"custom-title"' in line or '"ai-title"' in line):
+                    _note_title(titles, custom, line, session)
+                    continue
                 if '"usage"' not in line or '"assistant"' not in line:
                     continue
                 try:

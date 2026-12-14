@@ -23,27 +23,65 @@ MAX_MACHINES = 8          # chart columns; smaller machines are merged into そ�
 OTHERS = "その他"
 
 
-def hourly_rows(msgs, prices, machine, first_hour, last_hour):
-    """Rows for the completed hours [first_hour, last_hour] (hour starts, unix) that had any use."""
-    buckets = defaultdict(lambda: {"cost": 0.0, "nc": 0, "cr": 0, "ids": 0, "sess": defaultdict(float)})
+MAX_LISTED = 5            # sessions named per hour in the model column
+
+
+def _new_bucket():
+    return {"cost": 0.0, "nc": 0, "cr": 0, "ids": 0, "sess": defaultdict(float),
+            "m_cost": 0.0, "m_nc": 0, "m_sess": defaultdict(float), "m_main": set()}
+
+
+def hourly_rows(msgs, prices, machine, first_hour, last_hour, model_label="", titles=None):
+    """Rows for the completed hours [first_hour, last_hour] (hour starts, unix) that had any use.
+
+    The last three columns cover the model named by `model_label` only: its API $, its tokens, and
+    the sessions that used it, largest first, as "title (project id) $cost", with "サブのみ" when only
+    subagents of that session used it.
+    """
+    titles = titles or {}
+    label = model_label.lower()
+    buckets = defaultdict(_new_bucket)
     for m in msgs.values():
         h = int(m.ts // H) * H
         if not first_hour <= h <= last_hour:
             continue
         b = buckets[h]
         c = tokens.msg_cost(m, prices) or 0.0
+        nc = m.input + m.output + m.cache_write_5m + m.cache_write_1h
         b["cost"] += c
-        b["nc"] += m.input + m.output + m.cache_write_5m + m.cache_write_1h
+        b["nc"] += nc
         b["cr"] += m.cache_read
         b["ids"] += 1
         b["sess"][(m.project, m.session)] += c
+        if label and label in m.model.lower():
+            b["m_cost"] += c
+            b["m_nc"] += nc
+            b["m_sess"][(m.project, m.session)] += c
+            if not m.agent:
+                b["m_main"].add((m.project, m.session))
     rows = []
     for h in sorted(buckets):
         b = buckets[h]
         (project, session), top = max(b["sess"].items(), key=lambda kv: kv[1])
         rows.append([fmt_jst(h), machine, round(b["cost"], 2), round(b["nc"] / 1e6, 3), round(b["cr"] / 1e6, 2),
-                     b["ids"], "%s %s" % (anomaly._project_label(project), session[:8]), round(top, 2)])
+                     b["ids"], "%s %s" % (anomaly._project_label(project), session[:8]), round(top, 2),
+                     round(b["m_cost"], 2), round(b["m_nc"] / 1e6, 3), _session_list(b, titles)])
     return rows
+
+
+def _session_list(b, titles):
+    ranked = sorted(b["m_sess"].items(), key=lambda kv: -kv[1])
+    parts = []
+    for (project, session), cost in ranked[:MAX_LISTED]:
+        name = "%s %s" % (anomaly._project_label(project), session[:8])
+        title = titles.get(session)
+        s = "%s (%s) $%.2f" % (title, name, cost) if title else "%s $%.2f" % (name, cost)
+        if (project, session) not in b["m_main"]:
+            s += " サブのみ"
+        parts.append(s)
+    if len(ranked) > MAX_LISTED:
+        parts.append("他%d件" % (len(ranked) - MAX_LISTED))
+    return " / ".join(parts)
 
 
 def build_pivot(long_rows, now, hours=168, days=30):
@@ -108,16 +146,29 @@ def update(cfg, client, now=None, dry_run=False, out=print):
     last_done = int((now - SETTLE_SEC) // H) * H - H      # newest hour that is over and settled
     first = int(state.get("last_hour", last_done - BACKFILL_HOURS * H)) + H
     first = max(first, last_done - BACKFILL_HOURS * H + H)
-    rows = []
-    if first <= last_done:
-        msgs = tokens.scan(cfg.projects_dir, since_ts=first)
-        rows = hourly_rows(msgs, cfg.token_prices, cfg.machine_name, first, last_done)
+    # Rows written before the model columns existed get them filled in once, from the same scan.
+    backfill_from = None
+    if "last_hour" in state and not state.get("extra_cols_filled"):
+        backfill_from = max(last_done - BACKFILL_HOURS * H + H, 0)
+    rows, old_rows = [], []
+    scan_from = first if backfill_from is None else min(first, backfill_from)
+    if first <= last_done or backfill_from is not None:
+        titles = {}
+        msgs = tokens.scan(cfg.projects_dir, since_ts=scan_from, titles=titles)
+        all_rows = hourly_rows(msgs, cfg.token_prices, cfg.machine_name, scan_from, last_done,
+                               model_label=cfg.model_label, titles=titles)
+        rows = [r for r in all_rows if cell_to_ts(r[0]) >= first]
+        old_rows = [r for r in all_rows if cell_to_ts(r[0]) < first]
     if dry_run:
         for r in rows[-5:]:
             out("[dry-run] 端末別1時間: %s" % r)
         return rows
     if client is None:
         return []
+    if backfill_from is not None:
+        client.fill_hourly_extra(cfg.machine_name, old_rows)
+        state["extra_cols_filled"] = True
+        _save_state(state_path, state)
     if rows:
         client.append_hourly(rows)
         state["chart_pending"] = True

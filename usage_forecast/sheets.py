@@ -26,7 +26,9 @@ MACHINE_HEADER = [
     "API換算($)", "Fable API換算($)", "上限到達中API換算($)", "単価未設定モデル",
 ]
 HOURLY_HEADER = ["時刻(JST)", "端末", "API換算($)", "入出力+キャッシュ書込(M)", "キャッシュ読込(M)", "応答数",
-                 "最も使ったセッション", "そのセッションのAPI換算($)"]
+                 "最も使ったセッション", "そのセッションのAPI換算($)",
+                 "Fable API換算($)", "Fable 入出力+キャッシュ書込(M)", "Fableを使ったセッション"]
+HOURLY_EXTRA_COL = 8           # I: first column added after the sheet was in use (filled in later for old rows)
 MACHINE_CHART_DAILY_COL = 10   # K: daily table; A..I hold the hourly table (time + up to 8 machines)
 MACHINE_CHART_ANCHOR_COL = 20  # U: charts
 ALERT_HEADER = ["検知日時(JST)", "端末", "種類", "対象", "内容", "キー"]
@@ -402,6 +404,33 @@ class GSheetClient:
         ws = self._simple_ws(self.cfg.hourly_sheet, HOURLY_HEADER, create=True, rows=2000)
         with_retry(ws.append_rows, rows, value_input_option="USER_ENTERED",
                    insert_data_option="OVERWRITE", table_range="A1")
+
+    def fill_hourly_extra(self, machine, rows):
+        """Write columns I.. of this machine's existing rows from `rows` (matched on hour + machine)."""
+        from .timeutil import cell_to_ts
+        ws = self._simple_ws(self.cfg.hourly_sheet, HOURLY_HEADER, create=False)
+        if ws is None:
+            return 0
+        c0, c1 = _col(HOURLY_EXTRA_COL + 1), _col(len(HOURLY_HEADER))
+        with_retry(ws.update, range_name="%s1" % c0, values=[HOURLY_HEADER[HOURLY_EXTRA_COL:]])
+        by_hour = {}
+        for r in rows:
+            by_hour[int(cell_to_ts(r[0]))] = r[HOURLY_EXTRA_COL:]
+        have = with_retry(ws.get, "A2:B", value_render_option="UNFORMATTED_VALUE",
+                          date_time_render_option="SERIAL_NUMBER")
+        data = []
+        for i, r in enumerate(have, start=2):
+            if len(r) < 2 or str(r[1]) != machine:
+                continue
+            try:
+                vals = by_hour.get(int(round(cell_to_ts(r[0]))))
+            except (ValueError, TypeError):
+                continue
+            if vals is not None:
+                data.append({"range": "%s%d:%s%d" % (c0, i, c1, i), "values": [vals]})
+        if data:
+            with_retry(ws.batch_update, data, value_input_option="USER_ENTERED")
+        return len(data)
 
     def read_hourly(self):
         ws = self._simple_ws(self.cfg.hourly_sheet, HOURLY_HEADER, create=False)
